@@ -9,6 +9,7 @@ import { LocalStorageAdapter, SupabaseAdapter, type StorageAdapter } from '../da
 import { IslandView, spriteFor } from '../render/islandView';
 import { Store } from './store';
 import { ICON } from './icons';
+import { initSound, isMuted, setMuted, sfx } from './sound';
 
 const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const LEVEL_NAME = { 1: '幼崽', 2: '成長', 3: '成熟' } as const;
@@ -33,8 +34,11 @@ let adminKey: string | null = null;
 const $ = (sel: string) => document.querySelector(sel) as HTMLElement;
 
 export async function startApp(root: HTMLElement): Promise<void> {
-  root.innerHTML = '<div class="stage" id="stage"></div><main id="view"></main><nav class="tabs" id="tabs"></nav><div id="toast"></div>';
+  root.innerHTML = '<div class="stage" id="stage"></div><main id="view"></main><nav class="tabs" id="tabs"></nav><div id="toast"></div><button id="mute" type="button"></button>';
   window.addEventListener('hashchange', route);
+  initSound();
+  const mute = $('#mute'), paint = () => { mute.textContent = isMuted() ? '🔇' : '🔊'; mute.setAttribute('aria-label', isMuted() ? '開啟聲音' : '關閉聲音'); };
+  mute.onclick = () => { setMuted(!isMuted()); paint(); }; paint();
   // Dev only: ?local plays offline in localStorage, so testing never touches the real database.
   if (import.meta.env.DEV && new URLSearchParams(location.search).has('local')) {
     me = { id: 0, nick: '本機測試' };
@@ -68,8 +72,8 @@ function toast(msg: string): void {
 
 function announce(events: GameEvent[]): void {
   for (const e of events) {
-    if (e.type === 'LEVEL_UP') { const a = store!.state.animals.find((x) => x.id === e.animalId); toast(`${a ? speciesById(a.speciesId).name : '動物'}升到 Lv${e.level}「${LEVEL_NAME[e.level]}」！`); }
-    if (e.type === 'SCENE_UNLOCKED') { toast(`讀滿 ${readsGoal(e.from)} 篇了！大家一起搬到「${sceneById(e.to).name}」`); pendingMove = e.to; }
+    if (e.type === 'LEVEL_UP') { const a = store!.state.animals.find((x) => x.id === e.animalId); sfx('levelUp'); toast(`${a ? speciesById(a.speciesId).name : '動物'}升到 Lv${e.level}「${LEVEL_NAME[e.level]}」！`); }
+    if (e.type === 'SCENE_UNLOCKED') { sfx('move'); toast(`讀滿 ${readsGoal(e.from)} 篇了！大家一起搬到「${sceneById(e.to).name}」`); pendingMove = e.to; }
     if (e.type === 'GOLDEN_UNLOCKED') toast(`${sceneById(e.sceneId).name}的動物都長大了，開始發光跳舞！`);
   }
 }
@@ -272,6 +276,7 @@ async function showQuiz(view: HTMLElement, book: BookId, idx: number): Promise<v
     const egg = events.find((e) => e.type === 'EGG_EARNED');
     const xp = RULES.xpPerArticle + RULES.xpPerCorrect * correct;
     const left = RULES.articlesPerEgg - store!.state.pendingBatch.length;
+    if (!rej) sfx(egg ? 'egg' : 'ding');
     view.innerHTML = `<section class="panel result">
       ${rej?.type === 'REJECTED' ? `<h2>沒有計入</h2><p>${REJECT_TEXT[rej.reason] ?? '請再試一次。'}</p>`
         : `<h2>答對 ${correct} / ${art.questions.length} 題</h2>
@@ -297,16 +302,16 @@ function showEggs(view: HTMLElement, s: GameState): void {
     <div id="hatched"></div></section>`;
   view.querySelectorAll<HTMLButtonElement>('.egg-row button').forEach((b) => (b.onclick = async () => {
     view.querySelectorAll('.egg-row button').forEach((x) => ((x as HTMLButtonElement).disabled = true));
-    b.classList.add('shake');
+    b.classList.add('shake'); sfx('crack');
     await new Promise((r) => setTimeout(r, 1200));
-    b.classList.replace('shake', 'crack');
+    b.classList.replace('shake', 'crack'); sfx('crack');
     await new Promise((r) => setTimeout(r, 600));
     let events: GameEvent[] = [];
     try { events = await store!.act({ type: 'HATCH_EGG', eggId: b.dataset.id! }); }
     catch { toast('存檔失敗，請檢查網路；下次存檔會一起補上。'); events = []; }
     const h = events.find((e) => e.type === 'EGG_HATCHED');
     if (h?.type !== 'EGG_HATCHED') return showEggs(view, store!.state);
-    const a = h.animal;
+    const a = h.animal; sfx('hatch');
     view.innerHTML = `<section class="panel result">
       <div class="burst">${hatchImg(a)}</div><h2>孵出了「${speciesById(a.speciesId).name}」！</h2>
       <p>Lv${a.level} ${LEVEL_NAME[a.level]} · ${a.xp} 經驗</p>

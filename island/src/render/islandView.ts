@@ -1,4 +1,5 @@
 import type { Animal } from '../core/types';
+import { sfx } from '../ui/sound';
 import { speciesById } from '../../config/animals';
 
 /** public/scenes/<scene>/layout.json, in island.png pixel coordinates. */
@@ -21,6 +22,8 @@ interface Layout {
 type Mode = 'walk' | 'fly' | 'swim' | 'still';
 // The raven is drawn perched, so it hops on the ground. 'still' is for decorations that never move.
 const MODE: Record<string, Mode> = { dove: 'fly', seagull: 'fly', eagle: 'fly', fish: 'swim' };
+/** How long (ms) bumps keep setting each other off after a tap or slingshot. */
+const CHAIN_MS = 15000;
 const LEVEL_SCALE = { 1: 0.6, 2: 0.85, 3: 1 } as const;
 const base = import.meta.env.BASE_URL;
 
@@ -58,7 +61,7 @@ interface Sprite {
   /** Lv3 height in the current island.png's pixels. */
   height: number; level: 1 | 2 | 3; golden: boolean; x: number; y: number; tx: number; ty: number; idle: number; mode: Mode;
   /** Sprinting in a straight line (tapped or bumped), bouncing off the island's edge. */
-  dash?: { vx: number; vy: number; t: number }; held?: boolean;
+  dash?: { vx: number; vy: number; t: number; until: number }; held?: boolean;
   /** Seconds before another bump can set it off, so a pair bounces apart once instead of every frame. */
   cool?: number;
   /** Dropped off the island: falls to the bottom of the screen ('out'), then drops back in from the top ('in'). */
@@ -280,7 +283,7 @@ export class IslandView {
     const el = s.el, [px, py] = this.toIsland(e), ox = s.x - px, oy = s.y - py, aim = el.querySelector<HTMLElement>('.aim')!;
     el.setPointerCapture(e.pointerId);
     let mode: 'tap' | 'carry' | 'sling' = 'tap', pull = [0, 0];
-    const hold = setTimeout(() => { mode = 'sling'; s.held = true; this.endDash(s); el.classList.add('aiming'); el.classList.remove('idle'); }, 300);
+    const hold = setTimeout(() => { mode = 'sling'; sfx('aim'); s.held = true; this.endDash(s); el.classList.add('aiming'); el.classList.remove('idle'); }, 300);
     const move = (m: PointerEvent) => {
       const dx = m.clientX - e.clientX, dy = m.clientY - e.clientY, d = Math.hypot(dx, dy);
       if (mode === 'sling') {
@@ -301,14 +304,14 @@ export class IslandView {
       el.classList.remove('held', 'aiming'); s.held = false; aim.style.width = '0';
       if (mode === 'sling') {
         const d = Math.hypot(pull[0], pull[1]);
-        if (u.type === 'pointerup' && d >= 10) this.startDash(s, -pull[0], -pull[1], 0.3 + Math.min(d, 140) / 140); // screen and island axes point the same way
+        if (u.type === 'pointerup' && d >= 10) sfx('launch'), this.startDash(s, -pull[0], -pull[1], 0.3 + Math.min(d, 140) / 140); // screen and island axes point the same way
         else { s.tx = s.x; s.ty = s.y; s.idle = 1; }
         return;
       }
-      if (mode === 'tap') { if (u.type === 'pointerup') { const a = Math.random() * Math.PI * 2; this.startDash(s, Math.cos(a), Math.sin(a)); } return; }
+      if (mode === 'tap') { if (u.type === 'pointerup') { const a = Math.random() * Math.PI * 2; sfx('dash'); this.startDash(s, Math.cos(a), Math.sin(a)); } return; }
       if (!this.offIsland(s.x, s.y)) { s.tx = s.x; s.ty = s.y; s.idle = 1; return; }
       if (this.reduced) { [s.x, s.y] = this.pick(s.mode); s.tx = s.x; s.ty = s.y; this.place(s, 0); return; }
-      s.fall = { vy: 0, t: 0, phase: 'out' }; el.classList.add('falling');
+      s.fall = { vy: 0, t: 0, phase: 'out' }; el.classList.add('falling'); sfx('fall');
     };
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   }
@@ -332,29 +335,34 @@ export class IslandView {
         [s.tx, s.ty] = this.pick(s.mode); s.x = s.tx; s.y = (host.top - plate.top) / k; // feet at the top edge, body above it
         s.fall = { vy: 0, t: 0, phase: 'in' };
       }
-    } else if (s.y >= s.ty) { s.y = s.ty; s.fall = undefined; s.idle = 1 + Math.random() * 2; s.el.classList.remove('falling'); s.el.classList.add('idle'); }
+    } else if (s.y >= s.ty) { sfx('land'); s.y = s.ty; s.fall = undefined; s.idle = 1 + Math.random() * 2; s.el.classList.remove('falling'); s.el.classList.add('idle'); }
     this.place(s, 0);
   }
 
   /** Sprint along (dx, dy) for a moment; 20× walking speed. */
-  private startDash(s: Sprite, dx: number, dy: number, t = 0.7): void {
+  /** until: time after which this sprint no longer sets off others; a tap or slingshot gives CHAIN_MS from now. */
+  private startDash(s: Sprite, dx: number, dy: number, t = 0.7, until = performance.now() + CHAIN_MS): void {
     const v = this.layout!.width * 0.035 * 20, n = Math.hypot(dx, dy) || 1;
-    s.dash = { vx: (dx / n) * v, vy: (dy / n) * v, t }; s.idle = 0; s.el.classList.remove('idle'); s.el.classList.add('dashing');
+    s.dash = { vx: (dx / n) * v, vy: (dy / n) * v, t, until }; s.idle = 0; s.el.classList.remove('idle'); s.el.classList.add('dashing');
   }
 
   private endDash(s: Sprite): void { s.dash = undefined; s.el.classList.remove('dashing'); }
 
-  /** Pinball: any two animals that touch, walking or sprinting, push off each other and both sprint apart. */
+  /**
+   * Pinball: a sprinting animal that touches another pushes off it and both sprint apart.
+   * The bumped pass on the same deadline, so a crowded island calms down CHAIN_MS after the tap instead of bumping forever.
+   */
   private bump(): void {
     const all = [...this.sprites.values()].filter((s) => !s.held && !s.fall && s.mode !== 'still');
     for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
       const a = all[i]!, b = all[j]!;
       if ((a.cool ?? 0) > 0 && (b.cool ?? 0) > 0) continue;
       const dx = b.x - a.x, dy = b.y - a.y, reach = (a.height * LEVEL_SCALE[a.level] + b.height * LEVEL_SCALE[b.level]) * 0.22;
-      if (Math.hypot(dx, dy) >= reach) continue;
+      const until = Math.max(a.dash?.until ?? 0, b.dash?.until ?? 0);
+      if (until <= performance.now() || Math.hypot(dx, dy) >= reach) continue;
       const ang = dx || dy ? Math.atan2(dy, dx) : Math.random() * Math.PI * 2; // exactly on top of each other: any way apart
-      this.startDash(a, -Math.cos(ang), -Math.sin(ang)); this.startDash(b, Math.cos(ang), Math.sin(ang));
-      a.cool = b.cool = 0.3;
+      this.startDash(a, -Math.cos(ang), -Math.sin(ang), 0.7, until); this.startDash(b, Math.cos(ang), Math.sin(ang), 0.7, until);
+      a.cool = b.cool = 0.3; sfx('bump');
     }
   }
 
@@ -362,8 +370,8 @@ export class IslandView {
   private dashStep(s: Sprite, dt: number, now: number): void {
     const d = s.dash!, nx = s.x + d.vx * dt, ny = s.y + d.vy * dt;
     if (!this.offIsland(nx, ny)) { s.x = nx; s.y = ny; }
-    else if (!this.offIsland(s.x - d.vx * dt, ny)) { d.vx = -d.vx; s.x += d.vx * dt; s.y = ny; }
-    else if (!this.offIsland(nx, s.y - d.vy * dt)) { d.vy = -d.vy; s.x = nx; s.y += d.vy * dt; }
+    else if (!this.offIsland(s.x - d.vx * dt, ny)) { sfx('wall', 120); d.vx = -d.vx; s.x += d.vx * dt; s.y = ny; }
+    else if (!this.offIsland(nx, s.y - d.vy * dt)) { sfx('wall', 120); d.vy = -d.vy; s.x = nx; s.y += d.vy * dt; }
     else { d.vx = -d.vx; d.vy = -d.vy; }
     if (Math.abs(d.vx) > 1) s.el.classList.toggle('flip', d.vx > 0 !== s.right);
     d.t -= dt;
