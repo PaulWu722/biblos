@@ -37,7 +37,7 @@ export async function startApp(root: HTMLElement): Promise<void> {
   root.innerHTML = '<div class="stage" id="stage"></div><main id="view"></main><nav class="tabs" id="tabs"></nav><div id="toast"></div><button id="mute" type="button"></button>';
   window.addEventListener('hashchange', route);
   initSound();
-  const mute = $('#mute'), paint = () => { mute.textContent = isMuted() ? '🔇' : '🔊'; mute.setAttribute('aria-label', isMuted() ? '開啟聲音' : '關閉聲音'); };
+  const mute = $('#mute'), paint = () => { mute.innerHTML = isMuted() ? ICON.musicOff : ICON.music; mute.setAttribute('aria-label', isMuted() ? '開啟聲音' : '關閉聲音'); };
   mute.onclick = () => { setMuted(!isMuted()); paint(); }; paint();
   // Dev only: ?local plays offline in localStorage, so testing never touches the real database.
   if (import.meta.env.DEV && new URLSearchParams(location.search).has('local')) {
