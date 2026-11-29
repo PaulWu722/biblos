@@ -30,7 +30,9 @@ export type GameAction =
   | { type: 'SUBMIT_ARTICLE'; articleId: string; correct: number; scrolledToBottom: boolean }
   | { type: 'HATCH_EGG'; eggId: string }
   | { type: 'LEVEL_UP_ANIMAL'; animalId: string }
-  | { type: 'RENAME_ANIMAL'; animalId: string; name: string };
+  | { type: 'RENAME_ANIMAL'; animalId: string; name: string }
+  /** Two same-level animals become one: same species levels up, different species mutates. `animalId` is kept. */
+  | { type: 'MERGE_ANIMALS'; animalId: string; otherId: string };
 
 export type GameEvent =
   | { type: 'EGG_EARNED'; egg: Egg }
@@ -38,7 +40,8 @@ export type GameEvent =
   | { type: 'LEVEL_UP'; animalId: string; level: 2 | 3 }
   | { type: 'SCENE_UNLOCKED'; from: SceneId; to: SceneId }
   | { type: 'GOLDEN_UNLOCKED'; sceneId: SceneId }
-  | { type: 'REJECTED'; reason: 'DUPLICATE_ARTICLE' | 'NOT_SCROLLED' | 'BAD_INPUT' | 'NO_EGG' | 'MAX_LEVEL' | 'NOT_ENOUGH_XP' };
+  | { type: 'MERGED'; animal: Animal; mutated: boolean }
+  | { type: 'REJECTED'; reason: 'DUPLICATE_ARTICLE' | 'NOT_SCROLLED' | 'BAD_INPUT' | 'NO_EGG' | 'MAX_LEVEL' | 'NOT_ENOUGH_XP' | 'NOT_MERGEABLE' };
 
 export interface EngineCtx { now: Date; rng: () => number; newId: () => string; }
 export interface DispatchResult { state: GameState; events: GameEvent[]; }

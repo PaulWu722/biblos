@@ -1,7 +1,7 @@
 import { RULES, TIER_LABEL, type EggTier } from '../../config/rules';
 import { SCENES, sceneById } from '../../config/scenes';
-import { SPECIES, speciesById } from '../../config/animals';
-import { readsGoal, upgradeCost } from '../core/engine';
+import { HYBRIDS, SPECIES, speciesById } from '../../config/animals';
+import { canMerge, readsGoal, upgradeCost } from '../core/engine';
 import type { Animal, GameEvent, GameState } from '../core/types';
 import { fetchAdmin, fetchBoard, fetchIsland, fetchMe, getToken, login, setToken, type AdminRow, type Me, type Runner, type Visit } from '../data/api';
 import { BOOKS, BOOK_IDS, articleId, loadArticle, loadQuizIndex, loadTitles, type Article, type BookId } from '../data/articles';
@@ -74,6 +74,7 @@ function announce(events: GameEvent[]): void {
   for (const e of events) {
     if (e.type === 'LEVEL_UP') { const a = store!.state.animals.find((x) => x.id === e.animalId); sfx('levelUp'); toast(`${a ? speciesById(a.speciesId).name : '動物'}升到 Lv${e.level}「${LEVEL_NAME[e.level]}」！`); }
     if (e.type === 'SCENE_UNLOCKED') { sfx('move'); toast(`讀滿 ${readsGoal(e.from)} 篇了！大家一起搬到「${sceneById(e.to).name}」`); pendingMove = e.to; }
+    if (e.type === 'MERGED' && e.mutated) { sfx('levelUp'); toast(`突變了！合併成一隻${speciesById(e.animal.speciesId).name}`); }
     if (e.type === 'GOLDEN_UNLOCKED') toast(`${sceneById(e.sceneId).name}的動物都長大了，開始發光跳舞！`);
   }
 }
@@ -327,19 +328,30 @@ function hatchImg(a: Animal): string {
 }
 
 // ---------- 圖鑑 ----------
+/** Animal picked first for a merge; it keeps its id and name. */
+let mergeFrom: string | null = null;
+function mergeButtons(s: GameState, a: Animal): string {
+  const src = s.animals.find((x) => x.id === mergeFrom);
+  if (!src) return s.animals.some((x) => canMerge(a, x)) ? `<button class="merge" data-id="${a.id}">合併</button>` : '';
+  if (src.id === a.id) return '<button class="merge-cancel">取消</button>';
+  return canMerge(src, a) ? `<button class="merge-pick up" data-id="${a.id}">選牠<small>${a.speciesId === src.speciesId ? '升級' : '突變'}</small></button>` : '';
+}
 function showCollection(view: HTMLElement, s: GameState): void {
+  if (!s.animals.some((x) => x.id === mergeFrom)) mergeFrom = null;
   const stars = (n: number) => '★'.repeat(n) + '☆'.repeat(3 - n);
   view.innerHTML = `<section class="panel"><h2>圖鑑</h2>
     <h3 id="mine">我的動物 <small>可用經驗值 <b>${s.xp}</b></small></h3>
     <ul class="mine">${s.animals.map((a) => {
       const cost = upgradeCost(a);
-      return `<li><img alt="" loading="lazy" src="${spriteFor(a.speciesId, a.level)}"><div><b>${a.name ? `${esc(a.name)} <small>${speciesById(a.speciesId).name}</small>` : speciesById(a.speciesId).name}</b><span>Lv${a.level} ${LEVEL_NAME[a.level]}</span></div>
-        <button class="rename" data-id="${a.id}">${a.name ? '改名' : '取名'}</button>
-        ${a.level === 3 ? '<em>已成熟</em>' : `<button class="up" data-id="${a.id}" ${s.xp < cost ? 'disabled' : ''}>升級<small>${cost} 經驗</small></button>`}</li>`;
+      const merging = mergeFrom !== null, merge = mergeButtons(s, a);
+      return `<li class="${merging && mergeFrom === a.id ? 'picked' : merging && !merge ? 'dim' : ''}"><img alt="" loading="lazy" src="${spriteFor(a.speciesId, a.level)}"><div><b>${a.name ? `${esc(a.name)} <small>${speciesById(a.speciesId).name}</small>` : speciesById(a.speciesId).name}</b><span>Lv${a.level} ${LEVEL_NAME[a.level]}</span></div>
+        ${merging ? merge : `<button class="rename" data-id="${a.id}">${a.name ? '改名' : '取名'}</button>${merge}
+        ${a.level === 3 ? '<em>已成熟</em>' : `<button class="up" data-id="${a.id}" ${s.xp < cost ? 'disabled' : ''}>升級<small>${cost} 經驗</small></button>`}`}</li>`;
     }).join('') || '<li class="empty">還沒有動物</li>'}</ul>
-    <h3>收集 <small>${Object.keys(s.collection).length} / ${SPECIES.length} 種</small></h3>
+    ${mergeFrom ? '<p class="hint">選一隻同等級的動物合併：同一種會升一級；同一座島兩種不同的滿級動物會突變成新物種（從幼崽開始，不能再突變）。</p>' : ''}
+    <h3>收集 <small>${SPECIES.filter((x) => s.collection[x.id]).length} / ${SPECIES.length} 種</small></h3>
     ${SCENES.map((sc) => `<h3>${sc.name}${s.goldenScenes.includes(sc.id) ? ' <span class="gold">金色解鎖</span>' : ''}</h3>
-      <div class="grid">${SPECIES.filter((x) => x.scene === sc.id).map((x) => {
+      <div class="grid">${[...SPECIES, ...HYBRIDS].filter((x) => x.scene === sc.id).map((x) => {
         const c = s.collection[x.id];
         const gold = s.goldenScenes.includes(sc.id);
         const img = `${gold && c ? '<i class="rays"></i>' : ''}<img alt="" loading="lazy" src="${spriteFor(x.id, c?.maxLevel ?? 2)}">`;
@@ -347,7 +359,16 @@ function showCollection(view: HTMLElement, s: GameState): void {
           : `<div class="card locked">${img}<b>？</b></div>`;
       }).join('')}</div>`).join('')}
 </section>${localPreview ? scenesHtml(s) : ''}`;
-  view.querySelectorAll<HTMLButtonElement>('.mine .up').forEach((b) => (b.onclick = async () => {
+  const rerender = () => { const y = scrollY; showCollection(view, store!.state); scrollTo(0, y); };
+  view.querySelectorAll<HTMLButtonElement>('.mine .merge').forEach((b) => (b.onclick = () => { mergeFrom = b.dataset.id!; rerender(); }));
+  view.querySelector<HTMLButtonElement>('.mine .merge-cancel')?.addEventListener('click', () => { mergeFrom = null; rerender(); });
+  view.querySelectorAll<HTMLButtonElement>('.mine .merge-pick').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const animalId = mergeFrom!; mergeFrom = null;
+    try { await store!.act({ type: 'MERGE_ANIMALS', animalId, otherId: b.dataset.id! }); } catch { toast('存檔失敗，請檢查網路'); }
+    rerender();
+  }));
+  view.querySelectorAll<HTMLButtonElement>('.mine .up:not(.merge-pick)').forEach((b) => (b.onclick = async () => {
     b.disabled = true;
     const y = scrollY;
     try { await store!.act({ type: 'LEVEL_UP_ANIMAL', animalId: b.dataset.id! }); } catch { toast('存檔失敗，請檢查網路'); }

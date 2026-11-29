@@ -1,6 +1,6 @@
 import { RULES, type EggTier } from '../../config/rules';
 import { SCENES, sceneById, type SceneId } from '../../config/scenes';
-import { SPECIES, speciesOfScene } from '../../config/animals';
+import { SPECIES, hybridOf, speciesOfScene } from '../../config/animals';
 import { mulberry32 } from './rng';
 import { gameDayStart } from './time';
 import type {
@@ -61,9 +61,17 @@ const stamp = (ctx: EngineCtx) => ctx.now.toISOString();
 /** XP an animal still needs to reach its next level (0 at Lv3). */
 export const upgradeCost = (a: Animal): number => (a.level === 3 ? 0 : Math.max(0, RULES.levelXp[(a.level + 1) as 2 | 3] - a.xp));
 
+/** Same species and level below 3 → level up. Two different Lv3 species of one island with a drawn mutant → mutate (mutants never mutate again). */
+export const canMerge = (a: Animal, b: Animal): boolean =>
+  a.id !== b.id && a.level === b.level
+  && (a.speciesId === b.speciesId ? a.level < 3 : a.level === 3 && !!hybridOf(a.speciesId, b.speciesId));
+
 /** Golden variant of scene S: every species of S has been collected at Lv3. */
 function updateCollectionAndGolden(s: GameState, ctx: EngineCtx, events: GameEvent[]): GameState {
   const collection = { ...s.collection };
+  // Merging can take a species' last animal away: its entry stays collected, with count 0.
+  for (const c of Object.values(collection))
+    if (c.count && !s.animals.some((a) => a.speciesId === c.speciesId)) collection[c.speciesId] = { ...c, count: 0, updatedAt: stamp(ctx) };
   for (const a of s.animals) {
     const c = collection[a.speciesId];
     const count = s.animals.filter((x) => x.speciesId === a.speciesId).length;
@@ -143,6 +151,24 @@ export function dispatch(state: GameState, action: GameAction, ctx: EngineCtx): 
     const up = { ...a, level, xp: a.xp + cost, updatedAt: stamp(ctx) };
     events.push({ type: 'LEVEL_UP', animalId: a.id, level });
     s = { ...s, xp: s.xp - cost, animals: s.animals.map((x) => (x.id === a.id ? up : x)) };
+    return { state: updateCollectionAndGolden(s, ctx, events), events };
+  }
+  if (action.type === 'MERGE_ANIMALS') {
+    const a = s.animals.find((x) => x.id === action.animalId);
+    const b = s.animals.find((x) => x.id === action.otherId);
+    if (!a || !b || a.id === b.id) return reject('BAD_INPUT');
+    if (!canMerge(a, b)) return reject('NOT_MERGEABLE');
+    const mutated = a.speciesId !== b.speciesId;
+    let merged: Animal;
+    if (mutated) {
+      merged = { ...a, speciesId: hybridOf(a.speciesId, b.speciesId)!.id, level: 1, xp: 0, updatedAt: stamp(ctx) };
+    } else {
+      const level = (a.level + 1) as 2 | 3;
+      merged = { ...a, level, xp: Math.max(a.xp, b.xp, RULES.levelXp[level]), updatedAt: stamp(ctx) };
+      events.push({ type: 'LEVEL_UP', animalId: a.id, level });
+    }
+    events.push({ type: 'MERGED', animal: merged, mutated });
+    s = { ...s, animals: s.animals.filter((x) => x.id !== b.id).map((x) => (x.id === a.id ? merged : x)) };
     return { state: updateCollectionAndGolden(s, ctx, events), events };
   }
   if (action.type === 'RENAME_ANIMAL') {

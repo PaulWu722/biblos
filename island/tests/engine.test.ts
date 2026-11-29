@@ -155,6 +155,40 @@ describe('xp, level-up, unlock, golden', () => {
   });
 });
 
+describe('merging', () => {
+  const mk = (id: string, speciesId: string, level: 1 | 2 | 3) => ({ id, createdAt: '', updatedAt: '', speciesId, originSceneId: 'eden' as const, xp: RULES.levelXp[level], level, name: id });
+  const base = (...animals: ReturnType<typeof mk>[]): GameState => ({ ...createInitialState(ctx()), animals });
+  it('same species and level → one animal a level higher, keeping the first', () => {
+    const r = run(base(mk('a', 'rabbit', 1), mk('b', 'rabbit', 1)), { type: 'MERGE_ANIMALS', animalId: 'a', otherId: 'b' });
+    expect(r.state.animals).toHaveLength(1);
+    expect(r.state.animals[0]).toMatchObject({ id: 'a', name: 'a', speciesId: 'rabbit', level: 2 });
+    expect(r.state.collection.rabbit).toMatchObject({ count: 1, maxLevel: 2 });
+  });
+  it('two different Lv3 species of one island → their Lv1 mutant; parents drop to count 0', () => {
+    let s = base(mk('a', 'rabbit', 3), mk('b', 'sheep', 3));
+    s = { ...s, collection: { rabbit: { id: 'c1', createdAt: '', updatedAt: '', speciesId: 'rabbit', maxLevel: 3, count: 1 } } };
+    const r = run(s, { type: 'MERGE_ANIMALS', animalId: 'a', otherId: 'b' });
+    expect(r.state.animals).toEqual([expect.objectContaining({ id: 'a', speciesId: 'rabbit_sheep', level: 1, xp: 0 })]);
+    expect(r.events.some((e) => e.type === 'MERGED' && e.mutated)).toBe(true);
+    expect(r.state.collection.rabbit).toMatchObject({ count: 0, maxLevel: 3 });
+  });
+  it('two mutants of one kind level up; mutants never mutate again', () => {
+    const r = run(base(mk('a', 'rabbit_sheep', 1), mk('b', 'rabbit_sheep', 1)), { type: 'MERGE_ANIMALS', animalId: 'a', otherId: 'b' });
+    expect(r.state.animals[0]).toMatchObject({ speciesId: 'rabbit_sheep', level: 2 });
+    expect(run(base(mk('a', 'rabbit_sheep', 3), mk('b', 'deer', 3)), { type: 'MERGE_ANIMALS', animalId: 'a', otherId: 'b' }).events[0]).toEqual({ type: 'REJECTED', reason: 'NOT_MERGEABLE' });
+    expect(run(base(mk('a', 'rabbit_sheep', 3), mk('b', 'deer_dove', 3)), { type: 'MERGE_ANIMALS', animalId: 'a', otherId: 'b' }).events[0]).toEqual({ type: 'REJECTED', reason: 'NOT_MERGEABLE' });
+  });
+  it('rejects mutating below Lv3, across islands, different levels, the same animal twice, and two Lv3 of one species', () => {
+    const no = { type: 'REJECTED', reason: 'NOT_MERGEABLE' };
+    const m = (s: GameState) => run(s, { type: 'MERGE_ANIMALS', animalId: 'a', otherId: s.animals[1]?.id ?? 'a' }).events[0];
+    expect(m(base(mk('a', 'rabbit', 2), mk('b', 'sheep', 2)))).toEqual(no);
+    expect(m(base(mk('a', 'rabbit', 3), mk('b', 'zebra', 3)))).toEqual(no);
+    expect(m(base(mk('a', 'rabbit', 1), mk('b', 'rabbit', 2)))).toEqual(no);
+    expect(m(base(mk('a', 'rabbit', 3), mk('b', 'rabbit', 3)))).toEqual(no);
+    expect(m(base(mk('a', 'rabbit', 1)))).toEqual({ type: 'REJECTED', reason: 'BAD_INPUT' });
+  });
+});
+
 describe('05:00 Taipei reset', () => {
   it('rolls over at 21:00Z (05:00 +08)', () => {
     const before = new Date('2026-11-26T20:59:59Z'), after = new Date('2026-11-26T21:00:00Z');
