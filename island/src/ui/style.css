@@ -141,6 +141,10 @@ body[data-page="admin"] #mute { display: none; }
 @keyframes float-shadow { 50% { transform: scaleX(.85); opacity: .6; } }
 .critter { position: absolute; transform: translate(-50%, -100%) translateY(var(--hop, 0)); touch-action: none; cursor: grab; }
 .critter.still { pointer-events: none; }
+/* ground shadow: stays on the ground while the animal hops (undoes --hop) */
+.critter::after { content: ""; position: absolute; left: 12%; right: 12%; bottom: -4%; height: 10%; z-index: -1; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(rgba(60, 50, 40, .32), transparent 70%); transform: translateY(calc(-1 * var(--hop, 0px))); }
+.critter.falling::after { display: none; }
 .critter.held { cursor: grabbing; z-index: 99999 !important; }
 .critter .name { position: absolute; left: 50%; bottom: 100%; translate: -50% -4px; white-space: nowrap; padding: 0 7px; border-radius: 99px; background: rgba(255, 253, 247, .85); color: var(--ink); font-size: 12px; font-weight: 600; line-height: 1.5; pointer-events: none; }
 .critter .name:empty { display: none; }
